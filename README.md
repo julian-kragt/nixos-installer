@@ -57,9 +57,16 @@ nixos-bootstrap.
 **The provider** has `nix` with flakes, `ssh`, `git` and an ssh-agent holding a key that is in the host's
 `rootAuthorizedKeys`. It needs local clones of the config and the secrets repository, each pushed to an ssh remote.
 
-**The target** is an `x86_64-linux` or `aarch64-linux` machine booted from the NixOS ISO, with root's password set and
-someone at its console (in person, or through IPMI or another remote console). The install wipes the disks of the
-host's disko layout.
+**The target** is an `x86_64-linux` or `aarch64-linux` machine booted from the NixOS ISO (USB or netboot), with
+someone at its console (in person, or through IPMI or another remote console). Before the first run, at that console:
+
+```sh
+sudo -i
+passwd          # a throwaway password for the ISO's root, used once to install your SSH key
+ip addr         # note the address: it is the --target
+```
+
+The install wipes the disks of the host's disko layout.
 
 ## Usage
 
