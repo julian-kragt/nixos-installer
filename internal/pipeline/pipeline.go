@@ -11,8 +11,8 @@ import (
 	"path/filepath"
 	"slices"
 
-	"installer/internal/machine"
-	"installer/internal/runner"
+	"github.com/julian-kragt/nixos-installer/internal/machine"
+	"github.com/julian-kragt/nixos-installer/internal/runner"
 )
 
 // Inputs are the operator's choices for this run. They are complete before
@@ -26,6 +26,9 @@ type Inputs struct {
 	Reinstall   bool   // install Host again from the ISO: start from a fresh state, replace what is saved once the wipe is confirmed
 	// GenerateHardware generates a missing hardware config without asking.
 	GenerateHardware bool
+	// RekeyVia is the address of an installed host by name, for the hosts
+	// 2.3 encrypts shared secret files on. A host not in it is reached at its name.
+	RekeyVia map[string]string
 }
 
 // Env is everything a stage needs besides its context. Parallel steps must
@@ -58,12 +61,23 @@ func (e *Env) ConfirmReinstall() error {
 		return nil
 	}
 	dir := filepath.Dir(e.State.Path())
-	if err := RemoveState(dir, e.Host); err != nil {
-		return err
-	}
 	pin := machine.NewHostPin(dir, e.Host)
-	if err := os.Rename(e.Pin.File, pin.File); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return fmt.Errorf("state: move the pinned host key: %w", err)
+	// The rename replaces the old pin in one step, so a failure leaves
+	// everything saved as it was.
+	err := os.Rename(e.Pin.File, pin.File)
+	switch {
+	case errors.Is(err, os.ErrNotExist): // nothing pinned yet: forget the old pin too
+		err = RemoveState(dir, e.Host)
+	case err == nil:
+		err = os.Remove(e.State.Path())
+		if errors.Is(err, os.ErrNotExist) {
+			err = nil
+		}
+	default:
+		err = fmt.Errorf("state: move the pinned host key: %w", err)
+	}
+	if err != nil {
+		return err
 	}
 	e.Pin, e.Remote, e.Reinstall = pin, machine.SSH(e.Target, pin), false
 	return nil

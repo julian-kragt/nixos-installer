@@ -14,15 +14,15 @@ import (
 var update = flag.Bool("update", false, "rewrite the golden files in testdata")
 
 // The fixture is nix-secrets' .sops.yaml as it was before the installer wrote
-// to it: atlas still has its previous host key and the SSH-derived user key.
+// to it: myhost still has its previous host key and the SSH-derived user key.
 const (
-	oldAtlas = "age1rrdye72t8nva6km5ssqtlr9tr6fjxxv2tzmtl5v3rqqspg22ggdqj62vrm"
-	oldUser  = "age1u9djehqwlup3n9sxl7njc2uymakdrwtf98hwptv0mm26kxzjnq3qjselc7"
-	atlasKey = "age1atlas"
-	jkragtAt = "age1jkragtatlas"
+	oldMyhost = "age1rrdye72t8nva6km5ssqtlr9tr6fjxxv2tzmtl5v3rqqspg22ggdqj62vrm"
+	oldUser   = "age1u9djehqwlup3n9sxl7njc2uymakdrwtf98hwptv0mm26kxzjnq3qjselc7"
+	myhostKey = "age1myhost"
+	jdoeAt    = "age1jdoemyhost"
 )
 
-var atlas = Host{Name: "atlas", Recipient: atlasKey, Users: map[string]string{"jkragt": jkragtAt}}
+var myhost = Host{Name: "myhost", Recipient: myhostKey, Users: map[string]string{"jdoe": jdoeAt}}
 
 func fixture(t *testing.T) *Config {
 	t.Helper()
@@ -46,15 +46,24 @@ func marshalConfig(t *testing.T, c *Config) []byte {
 	return out
 }
 
-// apply is c.Apply(h) on a config in which no rule comes before an existing
-// rule of h's files, as 2.2 checks.
+// ref is the layout of the fixture: per-host user files.
+var ref = ReferenceLayout
+
+// apply is c.Apply(ref, h) on a config in which no rule comes before an
+// existing rule of h's files, as 2.2 checks. It returns the removed users.
 func apply(t *testing.T, c *Config, h Host) []string {
 	t.Helper()
-	files := slices.DeleteFunc(Files(h.Name, slices.Sorted(maps.Keys(h.Users))), func(f string) bool { return !c.HasRule(f) })
+	return applyIn(t, c, ref, h).Removed
+}
+
+// applyIn is apply in layout l.
+func applyIn(t *testing.T, c *Config, l Layout, h Host) Applied {
+	t.Helper()
+	files := slices.DeleteFunc(l.Files(h.Name, slices.Sorted(maps.Keys(h.Users))), func(f string) bool { return !c.HasRule(f) })
 	if shadowed, err := c.Shadowed(files); err != nil || len(shadowed) != 0 {
 		t.Fatalf("shadowed = %+v, %v", shadowed, err)
 	}
-	return c.Apply(h)
+	return c.Apply(l, h)
 }
 
 // golden compares got with testdata/<name>.golden, or rewrites it with -update.
@@ -87,38 +96,38 @@ func TestRoundTripKeepsTheFile(t *testing.T) {
 
 func TestChangedHostKey(t *testing.T) {
 	c := fixture(t)
-	got := c.Replacements(atlas)
-	want := []Replaced{{Anchor: "host_atlas", Old: oldAtlas, New: atlasKey}}
+	got := c.Replacements(myhost)
+	want := []Replaced{{Anchor: "host_myhost", Old: oldMyhost, New: myhostKey}}
 	if !slices.Equal(got, want) {
 		t.Fatalf("replacements = %+v, want %+v", got, want)
 	}
-	if removed := apply(t, c, atlas); len(removed) != 0 {
+	if removed := apply(t, c, myhost); len(removed) != 0 {
 		t.Errorf("removed = %q, want none", removed)
 	}
 	out := marshalConfig(t, c)
-	golden(t, "atlas", out)
-	// The SSH-derived key leaves atlas' rule but stays for workhorse.
-	if r, _ := c.Recipients(UserFile("atlas", "jkragt")); !slices.Equal(r, []string{atlasKey, jkragtAt}) {
-		t.Errorf("atlas-jkragt recipients = %q", r)
+	golden(t, "myhost", out)
+	// The SSH-derived key leaves myhost' rule but stays for workstation.
+	if r, _ := c.Recipients(ref.HostUserFile("myhost", "jdoe")); !slices.Equal(r, []string{myhostKey, jdoeAt}) {
+		t.Errorf("myhost-jdoe recipients = %q", r)
 	}
-	if r, _ := c.Recipients(UserFile("workhorse", "jkragt")); !slices.Contains(r, oldUser) {
-		t.Errorf("workhorse-jkragt recipients = %q, want the shared key kept", r)
+	if r, _ := c.Recipients(ref.HostUserFile("workstation", "jdoe")); !slices.Contains(r, oldUser) {
+		t.Errorf("workstation-jdoe recipients = %q, want the shared key kept", r)
 	}
 }
 
 func TestSameHostAgainChangesNothing(t *testing.T) {
 	c := fixture(t)
-	apply(t, c, atlas)
+	apply(t, c, myhost)
 	first := marshalConfig(t, c)
 
 	again, err := ParseConfig(first)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if r := again.Replacements(atlas); len(r) != 0 {
+	if r := again.Replacements(myhost); len(r) != 0 {
 		t.Errorf("replacements = %+v, want none", r)
 	}
-	apply(t, again, atlas)
+	apply(t, again, myhost)
 	if second := marshalConfig(t, again); !bytes.Equal(first, second) {
 		t.Errorf("second apply changed the file:\n%s", second)
 	}
@@ -126,47 +135,47 @@ func TestSameHostAgainChangesNothing(t *testing.T) {
 
 func TestChangedUserKey(t *testing.T) {
 	c := fixture(t)
-	apply(t, c, atlas)
-	changed := Host{Name: "atlas", Recipient: atlasKey, Users: map[string]string{"jkragt": "age1new"}}
-	want := []Replaced{{Anchor: "user_jkragt_atlas", Old: jkragtAt, New: "age1new"}}
+	apply(t, c, myhost)
+	changed := Host{Name: "myhost", Recipient: myhostKey, Users: map[string]string{"jdoe": "age1new"}}
+	want := []Replaced{{Anchor: "user_jdoe_myhost", Old: jdoeAt, New: "age1new"}}
 	if got := c.Replacements(changed); !slices.Equal(got, want) {
 		t.Fatalf("replacements = %+v, want %+v", got, want)
 	}
 	apply(t, c, changed)
-	if r, _ := c.Recipients(UserFile("atlas", "jkragt")); !slices.Equal(r, []string{atlasKey, "age1new"}) {
+	if r, _ := c.Recipients(ref.HostUserFile("myhost", "jdoe")); !slices.Equal(r, []string{myhostKey, "age1new"}) {
 		t.Errorf("recipients = %q", r)
 	}
 }
 
 func TestNewHostAddedAndRemovedUser(t *testing.T) {
 	c := fixture(t)
-	broadway := Host{Name: "broadway", Recipient: "age1broadway", Users: map[string]string{"jkragt": "age1jb", "media": "age1mb"}}
-	if r := c.Replacements(broadway); len(r) != 0 {
+	nexthost := Host{Name: "nexthost", Recipient: "age1nexthost", Users: map[string]string{"jdoe": "age1jb", "media": "age1mb"}}
+	if r := c.Replacements(nexthost); len(r) != 0 {
 		t.Errorf("replacements = %+v, want none", r)
 	}
-	apply(t, c, broadway)
-	golden(t, "broadway", marshalConfig(t, c))
+	apply(t, c, nexthost)
+	golden(t, "nexthost", marshalConfig(t, c))
 
-	broadway.Users = map[string]string{"jkragt": "age1jb"}
-	removed := apply(t, c, broadway)
+	nexthost.Users = map[string]string{"jdoe": "age1jb"}
+	removed := apply(t, c, nexthost)
 	if !slices.Equal(removed, []string{"media"}) {
 		t.Errorf("removed = %q, want [media]", removed)
 	}
-	if _, ok := c.Key("user_media_broadway"); ok {
+	if _, ok := c.Key("user_media_nexthost"); ok {
 		t.Error("anchor of the removed user is still there")
 	}
-	if _, err := c.Recipients(UserFile("broadway", "media")); err == nil {
+	if _, err := c.Recipients(ref.HostUserFile("nexthost", "media")); err == nil {
 		t.Error("rule of the removed user is still there")
 	}
 }
 
 func TestSameUserOnTwoHosts(t *testing.T) {
 	c := fixture(t)
-	apply(t, c, atlas)
-	apply(t, c, Host{Name: "broadway", Recipient: "age1broadway", Users: map[string]string{"jkragt": "age1jb"}})
+	apply(t, c, myhost)
+	apply(t, c, Host{Name: "nexthost", Recipient: "age1nexthost", Users: map[string]string{"jdoe": "age1jb"}})
 	for file, want := range map[string][]string{
-		UserFile("atlas", "jkragt"):    {atlasKey, jkragtAt},
-		UserFile("broadway", "jkragt"): {"age1broadway", "age1jb"},
+		ref.HostUserFile("myhost", "jdoe"):   {myhostKey, jdoeAt},
+		ref.HostUserFile("nexthost", "jdoe"): {"age1nexthost", "age1jb"},
 	} {
 		if got, err := c.Recipients(file); err != nil || !slices.Equal(got, want) {
 			t.Errorf("%s: recipients = %q, %v, want %q", file, got, err, want)
@@ -176,21 +185,21 @@ func TestSameUserOnTwoHosts(t *testing.T) {
 
 func TestRuleOfAHostWithALongerNameIsNotTouched(t *testing.T) {
 	c := fixture(t)
-	apply(t, c, Host{Name: "atlas-dev", Recipient: "age1dev", Users: map[string]string{"x": "age1x"}})
-	if removed := apply(t, c, Host{Name: "atlas", Recipient: atlasKey}); slices.Contains(removed, "dev-x") {
-		t.Errorf("removed = %q, took atlas-dev's user for atlas'", removed)
+	apply(t, c, Host{Name: "myhost-dev", Recipient: "age1dev", Users: map[string]string{"x": "age1x"}})
+	if removed := apply(t, c, Host{Name: "myhost", Recipient: myhostKey}); slices.Contains(removed, "dev-x") {
+		t.Errorf("removed = %q, took myhost-dev's user for myhost'", removed)
 	}
-	if _, err := c.Recipients(UserFile("atlas-dev", "x")); err != nil {
-		t.Errorf("atlas-dev's rule is gone: %v", err)
+	if _, err := c.Recipients(ref.HostUserFile("myhost-dev", "x")); err != nil {
+		t.Errorf("myhost-dev's rule is gone: %v", err)
 	}
 }
 
 func TestNewRuleGoesLast(t *testing.T) {
 	c := fixture(t)
-	apply(t, c, Host{Name: "broadway", Recipient: "age1broadway"})
+	apply(t, c, Host{Name: "nexthost", Recipient: "age1nexthost"})
 	rules := c.seq("creation_rules").Content
-	if v := value(rules[len(rules)-1], "path_regex"); v == nil || v.Value != HostRule("broadway") {
-		t.Errorf("last rule = %v, want broadway's", v)
+	if v := value(rules[len(rules)-1], "path_regex"); v == nil || v.Value != FileRule(ref.HostFile("nexthost")) {
+		t.Errorf("last rule = %v, want nexthost's", v)
 	}
 }
 
@@ -201,10 +210,10 @@ func TestNewRuleGoesBeforeACatchAll(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	apply(t, c, Host{Name: "atlas", Recipient: atlasKey, Users: map[string]string{"jkragt": jkragtAt}})
+	apply(t, c, Host{Name: "myhost", Recipient: myhostKey, Users: map[string]string{"jdoe": jdoeAt}})
 	for file, want := range map[string][]string{
-		HostFile("atlas"):           {atlasKey},
-		UserFile("atlas", "jkragt"): {atlasKey, jkragtAt},
+		ref.HostFile("myhost"):             {myhostKey},
+		ref.HostUserFile("myhost", "jdoe"): {myhostKey, jdoeAt},
 	} {
 		if got, err := c.Recipients(file); err != nil || !slices.Equal(got, want) {
 			t.Errorf("%s: recipients = %q, %v; the catch-all shadows the new rule", file, got, err)
@@ -218,13 +227,13 @@ func TestNewRuleGoesBeforeACatchAll(t *testing.T) {
 // The legacy script wrote the same rule more than once: every copy changes,
 // and a removed user is removed, and reported, once.
 func TestDuplicateRules(t *testing.T) {
-	const gone = "  - path_regex: ^host-users/atlas-gone\\.yaml$\n    key_groups:\n      - age:\n          - *host_atlas\n          - *user_gone_atlas\n"
-	const user = "  - path_regex: ^host-users/atlas-jkragt\\.yaml$\n    key_groups:\n      - age:\n          - *host_atlas\n          - *user_jkragt\n"
-	c, err := ParseConfig([]byte("keys:\n  - &host_atlas age1atlas\n  - &user_jkragt age1old\n  - &user_gone_atlas age1gone\ncreation_rules:\n" + gone + user + gone + user))
+	const gone = "  - path_regex: ^host-users/myhost-gone\\.yaml$\n    key_groups:\n      - age:\n          - *host_myhost\n          - *user_gone_myhost\n"
+	const user = "  - path_regex: ^host-users/myhost-jdoe\\.yaml$\n    key_groups:\n      - age:\n          - *host_myhost\n          - *user_jdoe\n"
+	c, err := ParseConfig([]byte("keys:\n  - &host_myhost age1myhost\n  - &user_jdoe age1old\n  - &user_gone_myhost age1gone\ncreation_rules:\n" + gone + user + gone + user))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if removed := apply(t, c, atlas); !slices.Equal(removed, []string{"gone"}) {
+	if removed := apply(t, c, myhost); !slices.Equal(removed, []string{"gone"}) {
 		t.Errorf("removed = %q, want [gone]", removed)
 	}
 	again, err := ParseConfig(marshalConfig(t, c))
@@ -234,11 +243,11 @@ func TestDuplicateRules(t *testing.T) {
 	var regexes []string
 	for _, r := range again.list("creation_rules") {
 		regexes = append(regexes, value(r, "path_regex").Value)
-		if aliases, _ := ageKeys(r); slices.Contains(aliases, "user_jkragt") {
-			t.Errorf("%s still lists *user_jkragt", value(r, "path_regex").Value)
+		if aliases, _ := ageKeys(r); slices.Contains(aliases, "user_jdoe") {
+			t.Errorf("%s still lists *user_jdoe", value(r, "path_regex").Value)
 		}
 	}
-	if want := []string{UserRule("atlas", "jkragt"), UserRule("atlas", "jkragt"), HostRule("atlas")}; !slices.Equal(regexes, want) {
+	if want := []string{FileRule(ref.HostUserFile("myhost", "jdoe")), FileRule(ref.HostUserFile("myhost", "jdoe")), FileRule(ref.HostFile("myhost"))}; !slices.Equal(regexes, want) {
 		t.Errorf("rules = %q, want %q", regexes, want)
 	}
 }
@@ -246,14 +255,14 @@ func TestDuplicateRules(t *testing.T) {
 // An anchor of a removed user that something besides a creation rule still
 // refers to stays, so the file keeps parsing.
 func TestAnchorAliasedOutsideTheRulesStays(t *testing.T) {
-	const gone = "  - path_regex: ^host-users/atlas-gone\\.yaml$\n    key_groups:\n      - age:\n          - *host_atlas\n          - *user_gone_atlas\n"
-	c, err := ParseConfig([]byte("keys:\n  - &host_atlas age1atlas\n  - &user_gone_atlas age1gone\ncreation_rules:\n" + gone +
-		"destination_rules:\n  - s3_bucket: backup\n    key_groups:\n      - age:\n          - *user_gone_atlas\n"))
+	const gone = "  - path_regex: ^host-users/myhost-gone\\.yaml$\n    key_groups:\n      - age:\n          - *host_myhost\n          - *user_gone_myhost\n"
+	c, err := ParseConfig([]byte("keys:\n  - &host_myhost age1myhost\n  - &user_gone_myhost age1gone\ncreation_rules:\n" + gone +
+		"destination_rules:\n  - s3_bucket: backup\n    key_groups:\n      - age:\n          - *user_gone_myhost\n"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	apply(t, c, Host{Name: "atlas", Recipient: atlasKey})
-	if _, ok := c.Key("user_gone_atlas"); !ok {
+	apply(t, c, Host{Name: "myhost", Recipient: myhostKey})
+	if _, ok := c.Key("user_gone_myhost"); !ok {
 		t.Error("anchor removed although destination_rules uses it")
 	}
 	if _, err := ParseConfig(marshalConfig(t, c)); err != nil {
@@ -265,7 +274,7 @@ func TestAnchorAliasedOutsideTheRulesStays(t *testing.T) {
 // shape instead of replacing it and the anchors in it.
 func TestParseRefusesKeysThatAreNotAList(t *testing.T) {
 	for _, data := range []string{
-		"keys:\n  hosts:\n    - &host_atlas age1atlas\ncreation_rules: []\n",
+		"keys:\n  hosts:\n    - &host_myhost age1myhost\ncreation_rules: []\n",
 		"keys: []\ncreation_rules:\n  path_regex: x\n",
 	} {
 		if _, err := ParseConfig([]byte(data)); err == nil || !strings.Contains(err.Error(), "not a list") {
@@ -279,15 +288,15 @@ func TestParseRefusesKeysThatAreNotAList(t *testing.T) {
 
 // Reading a configuration never changes it.
 func TestReadsDoNotChangeTheConfig(t *testing.T) {
-	const data = "keys:\n  - &host_atlas age1atlas\n"
+	const data = "keys:\n  - &host_myhost age1myhost\n"
 	c, err := ParseConfig([]byte(data))
 	if err != nil {
 		t.Fatal(err)
 	}
-	c.Recipients(HostFile("atlas"))
-	c.Shadowed([]string{HostFile("atlas")})
-	c.HasRule(HostFile("atlas"))
-	c.Replacements(atlas)
+	c.Recipients(ref.HostFile("myhost"))
+	c.Shadowed([]string{ref.HostFile("myhost")})
+	c.HasRule(ref.HostFile("myhost"))
+	c.Replacements(myhost)
 	if got := string(marshalConfig(t, c)); got != data {
 		t.Errorf("after reads:\n%s\nwant:\n%s", got, data)
 	}
@@ -298,7 +307,7 @@ func TestEmptyConfig(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	apply(t, c, atlas)
+	apply(t, c, myhost)
 	golden(t, "empty", marshalConfig(t, c))
 }
 
@@ -309,16 +318,16 @@ func TestRecipientsOfAnUncoveredFile(t *testing.T) {
 }
 
 func TestFileRule(t *testing.T) {
-	if got, want := HostRule("atlas-dev"), `^hosts/atlas-dev\.yaml$`; got != want {
+	if got, want := FileRule(ref.HostFile("myhost-dev")), `^hosts/myhost-dev\.yaml$`; got != want {
 		t.Errorf("HostRule = %s, want %s", got, want)
 	}
-	if got, want := UserRule("atlas", "jkragt"), `^host-users/atlas-jkragt\.yaml$`; got != want {
+	if got, want := FileRule(ref.HostUserFile("myhost", "jdoe")), `^host-users/myhost-jdoe\.yaml$`; got != want {
 		t.Errorf("UserRule = %s, want %s", got, want)
 	}
 }
 
 func TestNothingShadowedInTheFixture(t *testing.T) {
-	files := []string{HostFile("atlas"), HostFile("workhorse"), UserFile("atlas", "jkragt"), UserFile("workhorse", "jkragt"), HostFile("broadway")}
+	files := []string{ref.HostFile("myhost"), ref.HostFile("workstation"), ref.HostUserFile("myhost", "jdoe"), ref.HostUserFile("workstation", "jdoe"), ref.HostFile("nexthost")}
 	if shadowed, err := fixture(t).Shadowed(files); err != nil || len(shadowed) != 0 {
 		t.Errorf("shadowed = %+v, %v, want none", shadowed, err)
 	}
@@ -329,25 +338,25 @@ func TestNothingShadowedInTheFixture(t *testing.T) {
 func TestShadowed(t *testing.T) {
 	const broad = "  - path_regex: ^hosts/.*\\.yaml$\n    key_groups:\n      - age:\n          - *admin\n"
 	const noRegex = "  - key_groups:\n      - age:\n          - *admin\n"
-	const own = "  - path_regex: ^hosts/atlas\\.yaml$\n    key_groups:\n      - age:\n          - *host_atlas\n"
-	const other = "  - path_regex: ^hosts/workhorse\\.yaml$\n    key_groups:\n      - age:\n          - *admin\n"
-	files := []string{HostFile("atlas"), UserFile("atlas", "jkragt"), HostFile("atlas")}
+	const own = "  - path_regex: ^hosts/myhost\\.yaml$\n    key_groups:\n      - age:\n          - *host_myhost\n"
+	const other = "  - path_regex: ^hosts/workstation\\.yaml$\n    key_groups:\n      - age:\n          - *admin\n"
+	files := []string{ref.HostFile("myhost"), ref.HostUserFile("myhost", "jdoe"), ref.HostFile("myhost")}
 	tests := []struct {
 		name, rules string
 		want        []Shadow
 	}{
-		{"broad rule before the own one", broad + own, []Shadow{{HostFile("atlas"), `path_regex ^hosts/.*\.yaml$`}}},
-		{"broad rule and no own one", broad, []Shadow{{HostFile("atlas"), `path_regex ^hosts/.*\.yaml$`}}},
+		{"broad rule before the own one", broad + own, []Shadow{{ref.HostFile("myhost"), `path_regex ^hosts/.*\.yaml$`}}},
+		{"broad rule and no own one", broad, []Shadow{{ref.HostFile("myhost"), `path_regex ^hosts/.*\.yaml$`}}},
 		{"rule without path_regex", noRegex + own, []Shadow{
-			{HostFile("atlas"), "creation rule 1, which has no path_regex"},
-			{UserFile("atlas", "jkragt"), "creation rule 1, which has no path_regex"},
+			{ref.HostFile("myhost"), "creation rule 1, which has no path_regex"},
+			{ref.HostUserFile("myhost", "jdoe"), "creation rule 1, which has no path_regex"},
 		}},
-		{"own rule first", own + broad + noRegex, []Shadow{{UserFile("atlas", "jkragt"), "creation rule 3, which has no path_regex"}}},
+		{"own rule first", own + broad + noRegex, []Shadow{{ref.HostUserFile("myhost", "jdoe"), "creation rule 3, which has no path_regex"}}},
 		{"another host's rule only", other, nil},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			c, err := ParseConfig([]byte("keys:\n  - &admin age1admin\n  - &host_atlas age1old\ncreation_rules:\n" + tt.rules))
+			c, err := ParseConfig([]byte("keys:\n  - &admin age1admin\n  - &host_myhost age1old\ncreation_rules:\n" + tt.rules))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -363,7 +372,7 @@ func TestShadowedReportsABrokenRegex(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := c.Shadowed([]string{HostFile("atlas")}); err == nil || !strings.Contains(err.Error(), "path_regex") {
+	if _, err := c.Shadowed([]string{ref.HostFile("myhost")}); err == nil || !strings.Contains(err.Error(), "path_regex") {
 		t.Errorf("err = %v, want the broken path_regex named", err)
 	}
 }
@@ -371,20 +380,20 @@ func TestShadowedReportsABrokenRegex(t *testing.T) {
 // sops also encrypts to a recipient written literally into a rule, so it stays
 // and counts, also when the rule's aliases change.
 func TestLiteralRecipientsInARuleStay(t *testing.T) {
-	c, err := ParseConfig([]byte("keys:\n  - &host_atlas age1atlas\ncreation_rules:\n" +
-		"  - path_regex: ^hosts/atlas\\.yaml$\n    key_groups:\n      - age:\n          - *host_atlas\n          - age1admin\n" +
-		"  - path_regex: ^host-users/atlas-jkragt\\.yaml$\n    key_groups:\n      - age:\n          - age1admin\n          - *host_atlas\n"))
+	c, err := ParseConfig([]byte("keys:\n  - &host_myhost age1myhost\ncreation_rules:\n" +
+		"  - path_regex: ^hosts/myhost\\.yaml$\n    key_groups:\n      - age:\n          - *host_myhost\n          - age1admin\n" +
+		"  - path_regex: ^host-users/myhost-jdoe\\.yaml$\n    key_groups:\n      - age:\n          - age1admin\n          - *host_myhost\n"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	apply(t, c, atlas)
+	apply(t, c, myhost)
 	again, err := ParseConfig(marshalConfig(t, c))
 	if err != nil {
 		t.Fatal(err)
 	}
 	for file, want := range map[string][]string{
-		HostFile("atlas"):           {atlasKey, "age1admin"},
-		UserFile("atlas", "jkragt"): {atlasKey, jkragtAt, "age1admin"},
+		ref.HostFile("myhost"):             {myhostKey, "age1admin"},
+		ref.HostUserFile("myhost", "jdoe"): {myhostKey, jdoeAt, "age1admin"},
 	} {
 		if got, err := again.Recipients(file); err != nil || !slices.Equal(got, want) {
 			t.Errorf("%s: recipients = %q, %v, want %q", file, got, err, want)
@@ -396,17 +405,17 @@ func TestLiteralRecipientsInARuleStay(t *testing.T) {
 // it, so it is listed; a catch-all without path_regex is not.
 func TestInsertions(t *testing.T) {
 	const keys = "keys:\n  - &admin age1admin\ncreation_rules:\n"
-	const unescaped = "  - path_regex: ^hosts/atlas.yaml$\n    key_groups:\n      - age:\n          - *admin\n"
-	const userGlob = "  - path_regex: ^host-users/atlas-.*\\.yaml$\n    key_groups:\n      - age:\n          - *admin\n"
-	const own = "  - path_regex: ^hosts/atlas\\.yaml$\n    key_groups:\n      - age:\n          - *admin\n"
+	const unescaped = "  - path_regex: ^hosts/myhost.yaml$\n    key_groups:\n      - age:\n          - *admin\n"
+	const userGlob = "  - path_regex: ^host-users/myhost-.*\\.yaml$\n    key_groups:\n      - age:\n          - *admin\n"
+	const own = "  - path_regex: ^hosts/myhost\\.yaml$\n    key_groups:\n      - age:\n          - *admin\n"
 	const noRegex = "  - key_groups:\n      - age:\n          - *admin\n"
-	h := Host{Name: "atlas", Recipient: "age1atlas", Users: map[string]string{"jkragt": "age1jkragt"}}
+	h := Host{Name: "myhost", Recipient: "age1myhost", Users: map[string]string{"jdoe": "age1jdoe"}}
 	tests := []struct {
 		name, rules string
 		want        []Inserted
 	}{
-		{"differently written rule", unescaped, []Inserted{{HostFile("atlas"), "^hosts/atlas.yaml$"}}},
-		{"rule for every user file", userGlob, []Inserted{{UserFile("atlas", "jkragt"), `^host-users/atlas-.*\.yaml$`}}},
+		{"differently written rule", unescaped, []Inserted{{ref.HostFile("myhost"), "^hosts/myhost.yaml$"}}},
+		{"rule for every user file", userGlob, []Inserted{{ref.HostUserFile("myhost", "jdoe"), `^host-users/myhost-.*\.yaml$`}}},
 		{"own rule", own, nil},
 		{"catch-all", noRegex, nil},
 	}
@@ -416,7 +425,7 @@ func TestInsertions(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			got, err := c.Insertions(h)
+			got, err := c.Insertions(ref, h)
 			if err != nil || !slices.Equal(got, tt.want) {
 				t.Errorf("insertions = %+v, %v, want %+v", got, err, tt.want)
 			}
@@ -430,7 +439,98 @@ func TestInsertionsReportsABrokenRegex(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := c.Insertions(Host{Name: "atlas", Recipient: "age1atlas"}); err == nil || !strings.Contains(err.Error(), "path_regex") {
+	if _, err := c.Insertions(ref, Host{Name: "myhost", Recipient: "age1myhost"}); err == nil || !strings.Contains(err.Error(), "path_regex") {
 		t.Errorf("err = %v, want the broken path_regex named", err)
+	}
+}
+
+// sharedOnTwoHosts is an empty config after installing myhost and then
+// nexthost, both with jdoe, in layout l.
+func sharedOnTwoHosts(t *testing.T, l Layout) *Config {
+	t.Helper()
+	c, err := ParseConfig(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	applyIn(t, c, l, myhost)
+	applyIn(t, c, l, Host{Name: "nexthost", Recipient: "age1nexthost", Users: map[string]string{"jdoe": "age1jb"}})
+	return c
+}
+
+func TestSharedFileGoesToEveryHostOfItsUser(t *testing.T) {
+	c := sharedOnTwoHosts(t, shared)
+	if r, _ := c.Recipients("users/jdoe.yaml"); !slices.Equal(r, []string{myhostKey, jdoeAt, "age1nexthost", "age1jb"}) {
+		t.Errorf("recipients = %q", r)
+	}
+	hosts, err := c.RuleHosts("users/jdoe.yaml")
+	if want := []HostKey{{"myhost", myhostKey}, {"nexthost", "age1nexthost"}}; err != nil || !slices.Equal(hosts, want) {
+		t.Errorf("hosts = %+v, %v, want %+v", hosts, err, want)
+	}
+	if c.HasRule("host-users/myhost-jdoe.yaml") {
+		t.Error("shared layout got a per-host user rule")
+	}
+
+	before := marshalConfig(t, c)
+	applyIn(t, c, shared, myhost)
+	if after := marshalConfig(t, c); !bytes.Equal(before, after) {
+		t.Errorf("same host again changed the config:\n%s", after)
+	}
+}
+
+func TestUserLeavesASharedFile(t *testing.T) {
+	c := sharedOnTwoHosts(t, shared)
+	got := applyIn(t, c, shared, Host{Name: "nexthost", Recipient: "age1nexthost"})
+	if want := (Applied{Removed: []string{"jdoe"}, Left: []string{"users/jdoe.yaml"}}); !slices.Equal(got.Removed, want.Removed) || !slices.Equal(got.Left, want.Left) || got.Emptied != nil {
+		t.Errorf("applied = %+v, want %+v", got, want)
+	}
+	if r, _ := c.Recipients("users/jdoe.yaml"); !slices.Equal(r, []string{myhostKey, jdoeAt}) {
+		t.Errorf("recipients = %q", r)
+	}
+	if _, ok := c.Key(UserAnchor("nexthost", "jdoe")); ok {
+		t.Error("the anchor of jdoe on nexthost stayed")
+	}
+
+	got = applyIn(t, c, shared, Host{Name: "myhost", Recipient: myhostKey})
+	if !slices.Equal(got.Emptied, []string{"users/jdoe.yaml"}) || got.Left != nil {
+		t.Errorf("last host: applied = %+v", got)
+	}
+	if c.HasRule("users/jdoe.yaml") {
+		t.Error("the rule of a file nobody reads stayed")
+	}
+}
+
+func TestLiteralRecipientKeepsASharedFile(t *testing.T) {
+	c, err := ParseConfig([]byte("creation_rules:\n  - path_regex: ^users/jdoe\\.yaml$\n    key_groups:\n      - age:\n          - age1admin\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	applyIn(t, c, shared, myhost)
+	if r, _ := c.Recipients("users/jdoe.yaml"); !slices.Equal(r, []string{myhostKey, jdoeAt, "age1admin"}) {
+		t.Errorf("recipients = %q", r)
+	}
+	got := applyIn(t, c, shared, Host{Name: "myhost", Recipient: myhostKey})
+	if !slices.Equal(got.Left, []string{"users/jdoe.yaml"}) || got.Emptied != nil {
+		t.Errorf("applied = %+v", got)
+	}
+}
+
+func TestBothModeHasBothRules(t *testing.T) {
+	c := sharedOnTwoHosts(t, both)
+	want := map[string][]string{
+		"host-users/myhost-jdoe.yaml":   {myhostKey, jdoeAt},
+		"host-users/nexthost-jdoe.yaml": {"age1nexthost", "age1jb"},
+		"users/jdoe.yaml":               {myhostKey, jdoeAt, "age1nexthost", "age1jb"},
+	}
+	for file, w := range want {
+		if r, _ := c.Recipients(file); !slices.Equal(r, w) {
+			t.Errorf("%s: recipients = %q, want %q", file, r, w)
+		}
+	}
+	got := applyIn(t, c, both, Host{Name: "nexthost", Recipient: "age1nexthost"})
+	if !slices.Equal(got.Removed, []string{"jdoe"}) || !slices.Equal(got.Left, []string{"users/jdoe.yaml"}) {
+		t.Errorf("applied = %+v", got)
+	}
+	if c.HasRule("host-users/nexthost-jdoe.yaml") {
+		t.Error("the per-host rule of a removed user stayed")
 	}
 }
