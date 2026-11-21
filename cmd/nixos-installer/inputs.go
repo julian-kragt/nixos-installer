@@ -21,14 +21,19 @@ import (
 
 // resolveInputs asks for whatever the flags left empty (config, secrets, host,
 // target) and loads the persisted state of the chosen host, since state is
-// keyed by host name. The target is asked last: how to prepare it is shown
-// until the base install is done, which is known once the state is loaded,
-// and on a reinstall. With in.Reinstall the state starts fresh, but what is
-// saved for the host is only replaced once 0.1 has the wipe confirmed
+// keyed by host name. It starts with how to prepare the target, before any
+// question, unless --host names a host whose base install is done and this is
+// not a reinstall. With in.Reinstall the state starts fresh, but what is saved
+// for the host is only replaced once 0.1 has the wipe confirmed
 // (pipeline.Env.ConfirmReinstall). in is completed in place.
 func resolveInputs(ctx context.Context, in *pipeline.Inputs, stateDir string) (*pipeline.State, error) {
 	var st *pipeline.State
 	err := runner.Run(ctx, "Checking inputs", func(ctx context.Context) error {
+		if in.Reinstall || !baseInstalled(stateDir, in.Host) {
+			if err := showInstructions(ctx); err != nil {
+				return err
+			}
+		}
 		configDir, err := askConfigDir(ctx, in.ConfigDir)
 		if err != nil {
 			return err
@@ -55,11 +60,6 @@ func resolveInputs(ctx context.Context, in *pipeline.Inputs, stateDir string) (*
 		if err != nil {
 			return err
 		}
-		if !stages.BaseInstalled(st) { // a reinstall starts from a fresh state
-			if err := showInstructions(ctx); err != nil {
-				return err
-			}
-		}
 		target, err := askTarget(ctx, in.Target)
 		if err != nil {
 			return err
@@ -73,6 +73,18 @@ func resolveInputs(ctx context.Context, in *pipeline.Inputs, stateDir string) (*
 		return nil
 	})
 	return st, err
+}
+
+// baseInstalled reports whether host, as given by --host, is known to be past
+// the base install. Without a host that is not known before the questions; a
+// state that cannot be read counts as not installed and is reported by
+// LoadState once the host is checked.
+func baseInstalled(stateDir, host string) bool {
+	if host == "" {
+		return false
+	}
+	st, err := pipeline.LoadState(stateDir, host)
+	return err == nil && stages.BaseInstalled(st)
 }
 
 // askTarget returns target, or asks for the target IP until the answer is

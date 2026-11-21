@@ -177,14 +177,16 @@ func TestResolveInputsCompletesInputsAndLoadsState(t *testing.T) {
 	}
 
 	secretsDir := newSecrets(t)
-	ctx, out := operator(secretsDir + "\n2\n192.0.2.10\n") // secrets, host, target
+	ctx, out := operator("\n" + secretsDir + "\n2\n192.0.2.10\n") // Enter, secrets, host, target
 	in := pipeline.Inputs{ConfigDir: newConfig(t, "myhost", "nexthost")}
 	st, err := resolveInputs(ctx, &in, stateDir)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(out.String(), "Prepare the target") {
-		t.Errorf("instructions shown to an installed host:\n%s", out.String())
+	// Without --host it is not known yet that the host is installed.
+	shown, asked := strings.Index(out.String(), "Prepare the target"), strings.Index(out.String(), "Path to the secrets")
+	if shown < 0 || asked < 0 || shown > asked {
+		t.Errorf("instructions not shown before the first question:\n%s", out.String())
 	}
 	if in.Target != "192.0.2.10" || in.Host != "nexthost" || in.SecretsDir != secretsDir {
 		t.Errorf("inputs: %+v", in)
@@ -205,6 +207,26 @@ func TestResolveInputsShowsInstructionsToANewHost(t *testing.T) {
 	}
 	if !strings.Contains(out.String(), "Prepare the target") {
 		t.Errorf("no instructions for a new host:\n%s", out.String())
+	}
+}
+
+func TestResolveInputsSkipsInstructionsForAnInstalledHost(t *testing.T) {
+	stateDir := t.TempDir()
+	saved, err := pipeline.LoadState(stateDir, "myhost")
+	if err != nil {
+		t.Fatal(err)
+	}
+	saved.Completed = []string{"0.1", "0.2"}
+	if err := saved.Save(); err != nil {
+		t.Fatal(err)
+	}
+	ctx, out := operator("")
+	in := pipeline.Inputs{ConfigDir: newConfig(t, "myhost"), SecretsDir: newSecrets(t), Host: "myhost", Target: "192.0.2.10"}
+	if _, err := resolveInputs(ctx, &in, stateDir); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(out.String(), "Prepare the target") {
+		t.Errorf("instructions shown to a host named by --host and installed:\n%s", out.String())
 	}
 }
 

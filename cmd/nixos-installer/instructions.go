@@ -17,7 +17,8 @@ const instructions = `Prepare the target machine first (it needs no operating sy
 Stay at its console (or a remote console such as IPMI): the LUKS passphrase
 and the secrets are typed there, so they never pass through this machine.
 
-Press Enter when the installer is running... `
+Press Enter when the installer is running, or right away if the host's base
+install is already done... `
 
 // showInstructions tells the operator how to prepare the target and waits for
 // Enter. Without an operator to ask (piped stdin) it carries on.

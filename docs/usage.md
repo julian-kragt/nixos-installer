@@ -27,8 +27,8 @@ nix run github:julian-kragt/nixos-installer -- \
   --config ~/nixos-config --secrets ~/nix-secrets --host myhost --target 192.0.2.10
 ```
 
-Leave out any flag and it asks for it. On a host with no progress yet it first repeats the preparation above and waits
-for Enter.
+Leave out any flag and it asks for it. Before asking anything it repeats the preparation above and waits for Enter. It
+skips this only when `--host` names a host whose base install is done (and you didn't pass `--reinstall`).
 
 ### 3. Base install (stages 0.0 to 0.2)
 
